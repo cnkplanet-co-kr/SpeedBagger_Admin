@@ -57,7 +57,11 @@ export interface ApiAccount {
   delv_type: string
   delv_interval: number
   print_type: string
+  // 출력 요청 Body(CJ 고객ID·사업자번호, 우체국 regkey)도 키처럼 쓰기 전용이다. 새 서버는 원문 대신 설정 여부·힌트만 내린다.
+  // print_type_req_body 는 원문을 내리던 예전 서버와 같이 쓰기 위해 남겨 둔다.
   print_type_req_body?: string
+  print_type_req_body_set?: boolean
+  print_type_req_body_hint?: string
   print_content_type?: number  // 출력내용 (0: 일반, 1: 상품출력제외)
   waybill_template?: string
   warehouse_id?: number

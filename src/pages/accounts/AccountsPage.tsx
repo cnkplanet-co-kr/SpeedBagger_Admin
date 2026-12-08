@@ -62,6 +62,8 @@ export default function AccountsPage() {
   const authType = Form.useWatch('auth_type', form)
   // 키 입력이 필요한 경우: 신규 등록, 저장된 키가 없음, 키 유형(query↔bearer)을 바꿔 기존 키의 의미가 달라짐
   const keyRequired = (saved?: boolean) => !editing || !saved || authType !== editing.auth_type
+  // 출력 요청 Body 입력이 필요한 경우: 신규 등록, 저장된 Body 없음, 출력 유형을 바꿔 기존 Body 를 쓸 수 없음
+  const reqBodyRequired = !editing || !editing.print_type_req_body_set || printType !== editing.print_type
   const selectedWbs = wbsList.find(w => w.wbs_id === wbsId)
   const hasWarehouse = usesWarehouse(selectedWbs?.wbs_type)
   const isEzadmin = selectedWbs?.wbs_type === 'ezadmin'
@@ -151,6 +153,8 @@ export default function AccountsPage() {
     for (const k of ['partner_key', 'domain_key'] as const) {
       if (!values[k]?.trim()) delete values[k]
     }
+    // 출력 요청 Body 도 쓰기 전용이다. 비워 두면 요청에서 빼서 기존 값을 유지한다.
+    if (!values.print_type_req_body?.trim()) delete values.print_type_req_body
     if (values.print_type_req_body) {
       try { values.print_type_req_body = JSON.parse(values.print_type_req_body) }
       catch { message.error('출력 유형 요청 Body가 올바른 JSON 형식이 아닙니다.'); return }
@@ -500,8 +504,17 @@ export default function AccountsPage() {
             )}
           </Row>
           {showReqBody && (
-            <Form.Item name="print_type_req_body" label="출력 유형 요청 Body (JSON)">
-              <TextArea rows={4} placeholder='{"key": "value"}' />
+            <Form.Item name="print_type_req_body" label="출력 유형 요청 Body (JSON)"
+              rules={[{ required: reqBodyRequired, message: '출력 유형 요청 Body를 입력해주세요' }]}
+              extra={reqBodyRequired
+                // 저장된 Body 가 형식에 맞지 않으면 서버가 미설정으로 내리고 "형식 오류" 힌트를 준다 (같은 유형일 때만 의미 있음)
+                ? (editing && printType === editing.print_type && editing.print_type_req_body_hint
+                  ? <span style={{ color: '#d4380d' }}>저장된 값: {editing.print_type_req_body_hint}</span>
+                  : undefined)
+                : `비워 두면 기존 값을 유지합니다 (현재 ${editing?.print_type_req_body_hint || '설정됨'})`}>
+              <TextArea rows={4} placeholder={printType === 'PO'
+                ? '{"regkey": "…"}'
+                : '{"DATA": {"CUST_ID": "…", "BIZ_REG_NUM": "…"}}'} />
             </Form.Item>
           )}
         </Form>
