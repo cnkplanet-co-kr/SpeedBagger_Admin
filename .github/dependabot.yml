@@ -1,0 +1,21 @@
+# Dependabot 은 보안 업데이트만 쓴다.
+# open-pull-requests-limit: 0 은 버전 업데이트 PR 을 끈다. 보안 업데이트 PR 은 이 제한과 별개로 열리고,
+# 이 파일의 나머지 설정(디렉터리, 커밋 메시지)을 따른다.
+# 보안 업데이트 PR 은 기본 브랜치(main)로 열린다. main 머지는 곧 운영 배포이므로 checks.yml 통과를 확인하고 머지한다.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    commit-message:
+      prefix: "chore(deps)"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    commit-message:
+      prefix: "chore(deps)"
