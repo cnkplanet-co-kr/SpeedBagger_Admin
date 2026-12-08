@@ -45,8 +45,11 @@ export interface ApiAccount {
   wbs_id: number
   account_name: string
   api_url: string
-  partner_key: string
-  domain_key: string
+  // 키 원문은 서버가 내려주지 않는다. 설정 여부와 끝 4자리 힌트만 온다 (쓰기 전용).
+  partner_key_set?: boolean
+  partner_key_hint?: string
+  domain_key_set?: boolean
+  domain_key_hint?: string
   domain_name: string
   auth_type: string
   account_type: string
@@ -60,6 +63,12 @@ export interface ApiAccount {
   warehouse_id?: number
   shipper_codes?: string[] | null
   shop_codes?: string[] | null
+}
+
+// 계정 등록·수정 요청. 키는 응답에는 없고 요청에만 있다.
+export type ApiAccountInput = Partial<ApiAccount> & {
+  partner_key?: string
+  domain_key?: string
 }
 
 export interface Machine {
@@ -256,9 +265,10 @@ export const api = {
 
   // Accounts
   getAccounts: () => request<ApiAccount[]>('/api/admin/accounts'),
-  createAccount: (data: Partial<ApiAccount>) =>
+  createAccount: (data: ApiAccountInput) =>
     request<ApiAccount>('/api/admin/accounts', { method: 'POST', body: JSON.stringify(data) }),
-  updateAccount: (id: number, data: Partial<ApiAccount>) =>
+  // 수정 시 partner_key / domain_key 는 바꿀 때만 싣는다. 빈 값은 서버가 "바꾸지 않음" 으로 무시한다.
+  updateAccount: (id: number, data: ApiAccountInput) =>
     request<ApiAccount>(`/api/admin/accounts/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteAccount: (id: number) =>
     request<void>(`/api/admin/accounts/${id}`, { method: 'DELETE' }),
