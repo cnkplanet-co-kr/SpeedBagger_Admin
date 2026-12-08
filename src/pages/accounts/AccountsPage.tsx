@@ -13,6 +13,11 @@ import styles from './AccountsPage.module.css'
 
 const { TextArea } = Input
 
+// 저장된 키는 다시 볼 수 없다(쓰기 전용). 끝 4자리로 어떤 키인지만 알려준다.
+function keyKeepHint(hint?: string) {
+  return `비워 두면 기존 키를 유지합니다${hint ? ` (현재 ${hint})` : ''}`
+}
+
 export default function AccountsPage() {
   const location = useLocation()
   const appliedState = useRef(false)
@@ -55,6 +60,8 @@ export default function AccountsPage() {
   const printType = Form.useWatch('print_type', form)
   const accountType = Form.useWatch('account_type', form)
   const authType = Form.useWatch('auth_type', form)
+  // 키 입력이 필요한 경우: 신규 등록, 저장된 키가 없음, 키 유형(query↔bearer)을 바꿔 기존 키의 의미가 달라짐
+  const keyRequired = (saved?: boolean) => !editing || !saved || authType !== editing.auth_type
   const selectedWbs = wbsList.find(w => w.wbs_id === wbsId)
   const hasWarehouse = usesWarehouse(selectedWbs?.wbs_type)
   const isEzadmin = selectedWbs?.wbs_type === 'ezadmin'
@@ -140,6 +147,10 @@ export default function AccountsPage() {
     // sellmate 에서 상품출력제외를 켠 뒤 다른 OMS 로 바꾸면 1 이 남아 스캔이 실패하므로 0 으로 내린다.
     // WBS 목록을 아직 못 받아 종류를 모를 때는 건드리지 않는다.
     if (selectedWbs && !isSellmate) values.print_content_type = 0
+    // 키는 쓰기 전용이라 수정 폼에서 비어 있다. 비워 두면 요청에서 빼서 기존 키를 유지한다.
+    for (const k of ['partner_key', 'domain_key'] as const) {
+      if (!values[k]?.trim()) delete values[k]
+    }
     if (values.print_type_req_body) {
       try { values.print_type_req_body = JSON.parse(values.print_type_req_body) }
       catch { message.error('출력 유형 요청 Body가 올바른 JSON 형식이 아닙니다.'); return }
@@ -448,13 +459,17 @@ export default function AccountsPage() {
           </Form.Item>
           <Row gutter={16}>
             <Col span={12}>
-              <Form.Item name="partner_key" label={authType === 'bearer' ? 'Client ID' : 'Partner Key'} rules={[{ required: true }]}>
-                <Input.Password />
+              <Form.Item name="partner_key" label={authType === 'bearer' ? 'Client ID' : 'Partner Key'}
+                rules={[{ required: keyRequired(editing?.partner_key_set) }]}
+                extra={keyRequired(editing?.partner_key_set) ? undefined : keyKeepHint(editing?.partner_key_hint)}>
+                <Input.Password autoComplete="new-password" placeholder={keyRequired(editing?.partner_key_set) ? undefined : '변경할 때만 입력'} />
               </Form.Item>
             </Col>
             <Col span={12}>
-              <Form.Item name="domain_key" label={authType === 'bearer' ? 'Client Secret' : 'Domain Key'} rules={[{ required: true }]}>
-                <Input.Password />
+              <Form.Item name="domain_key" label={authType === 'bearer' ? 'Client Secret' : 'Domain Key'}
+                rules={[{ required: keyRequired(editing?.domain_key_set) }]}
+                extra={keyRequired(editing?.domain_key_set) ? undefined : keyKeepHint(editing?.domain_key_hint)}>
+                <Input.Password autoComplete="new-password" placeholder={keyRequired(editing?.domain_key_set) ? undefined : '변경할 때만 입력'} />
               </Form.Item>
             </Col>
           </Row>
