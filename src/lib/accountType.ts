@@ -11,3 +11,18 @@ export const usesWarehouse = (wbsType: string | null | undefined): boolean => {
   const t = (wbsType ?? '').trim().toLowerCase();
   return t === 'sellmate' || t === 'sellmate-wms';
 };
+
+export const isSupportedWbsType = (wbsType?: string | null): boolean => {
+  const t = (wbsType ?? '').trim().toLowerCase();
+  return t === 'ezadmin' || t === 'onewms' || t === 'sellmate' || t === 'sellmate-wms';
+};
+
+export const buildWbsApiUrl = (wbsType?: string | null, domainName?: string | null): string => {
+  const t = (wbsType ?? '').trim().toLowerCase();
+  const d = (domainName ?? '').trim();
+  if (t === 'ezadmin') return 'https://api2.ezadmin.co.kr/function.php';
+  if (t === 'onewms') return 'https://api.onewms.co.kr/api.php';
+  if (t === 'sellmate') return d ? `https://c-api.sellmate.co.kr/external/${d}` : '';
+  if (t === 'sellmate-wms') return d ? `https://sellmatewms.com/api/external/${d}` : '';
+  return '';
+};
