@@ -7,7 +7,7 @@ import type { TableColumnsType } from 'antd'
 import { PlusOutlined, ReloadOutlined, SyncOutlined, TeamOutlined, ShopOutlined, EnvironmentOutlined } from '@ant-design/icons'
 import { useLocation } from 'react-router-dom'
 import { api } from '../../lib/api'
-import { isWmsAccount, usesWarehouse } from '../../lib/accountType'
+import { isWmsAccount, usesWarehouse, buildWbsApiUrl, isSupportedWbsType } from '../../lib/accountType'
 import type { ApiAccount, Partner, WBS, Shipper, Shop } from '../../lib/api'
 import styles from './AccountsPage.module.css'
 
@@ -60,17 +60,27 @@ export default function AccountsPage() {
   const printType = Form.useWatch('print_type', form)
   const accountType = Form.useWatch('account_type', form)
   const authType = Form.useWatch('auth_type', form)
+  const domainName = Form.useWatch('domain_name', form)
   // 키 입력이 필요한 경우: 신규 등록, 저장된 키가 없음, 키 유형(query↔bearer)을 바꿔 기존 키의 의미가 달라짐
   const keyRequired = (saved?: boolean) => !editing || !saved || authType !== editing.auth_type
   // 출력 요청 Body 입력이 필요한 경우: 신규 등록, 저장된 Body 없음, 출력 유형을 바꿔 기존 Body 를 쓸 수 없음
   const reqBodyRequired = !editing || !editing.print_type_req_body_set || printType !== editing.print_type
   const selectedWbs = wbsList.find(w => w.wbs_id === wbsId)
+  const generatedApiUrl = selectedWbs ? buildWbsApiUrl(selectedWbs.wbs_type, domainName) : ''
   const hasWarehouse = usesWarehouse(selectedWbs?.wbs_type)
   const isEzadmin = selectedWbs?.wbs_type === 'ezadmin'
   const isSellmateWms = (selectedWbs?.wbs_type ?? '').trim().toLowerCase() === 'sellmate-wms'
   // 출력내용(상품출력제외)은 sellmate / sellmate-wms 계정에서만 쓴다. 그 외 OMS 로 저장하면 handleSubmit 에서 0 으로 내린다.
   const isSellmate = ['sellmate', 'sellmate-wms'].includes((selectedWbs?.wbs_type ?? '').trim().toLowerCase())
   const showReqBody = printType === 'CJ' || printType === 'PO'
+
+  useEffect(() => {
+    if (!modalOpen || !selectedWbs) return
+    // 기존 계정의 미지원 OMS는 저장된 api_url을 비우지 않아 비활성화 등 무관한 수정이 가능하도록 유지한다.
+    if (editing && !isSupportedWbsType(selectedWbs.wbs_type) && editing.wbs_id === wbsId) return
+    const generated = buildWbsApiUrl(selectedWbs.wbs_type, domainName)
+    form.setFieldValue('api_url', generated)
+  }, [modalOpen, selectedWbs?.wbs_type, domainName, editing, wbsId, form])
 
   // sellmate-wms 는 화주가 여럿인 3PL 창고를 전제로 하므로 계정 유형 기본값을 WMS(3PL) 로 둔다.
   // 신규 등록이거나 수정 중에 OMS 를 바꾼 경우에만 — 저장된 계정을 열자마자 유형을 덮지 않는다.
@@ -145,6 +155,15 @@ export default function AccountsPage() {
   async function handleSubmit() {
     const values = await form.validateFields()
     values.partner_id = Number(values.partner_id)
+    if (typeof values.domain_name === 'string') {
+      values.domain_name = values.domain_name.trim()
+    }
+    // 기존 미지원 OMS 계정의 무관한 수정(예: 사용 비활성화) 시 변경되지 않은 엔드포인트 필드는 제외한다.
+    if (editing && selectedWbs && !isSupportedWbsType(selectedWbs.wbs_type) && values.wbs_id === editing.wbs_id) {
+      if (values.api_url === editing.api_url) delete values.api_url
+      if (values.domain_name === editing.domain_name) delete values.domain_name
+      delete values.wbs_id
+    }
     // 출력내용 칸은 sellmate 계열에서만 보여 숨겨지면 요청에서 빠지고 서버는 기존 값을 유지한다.
     // sellmate 에서 상품출력제외를 켠 뒤 다른 OMS 로 바꾸면 1 이 남아 스캔이 실패하므로 0 으로 내린다.
     // WBS 목록을 아직 못 받아 종류를 모를 때는 건드리지 않는다.
@@ -334,7 +353,7 @@ export default function AccountsPage() {
         onOk={handleSubmit} confirmLoading={saving} width={700} destroyOnClose>
         <Form form={form} layout="vertical" style={{ marginTop: 12 }}
           onValuesChange={(changed, all) => {
-            if (changed.domain_name || changed.wbs_id) {
+            if ('domain_name' in changed || 'wbs_id' in changed) {
               const wbs = wbsList.find(w => w.wbs_id === all.wbs_id)
               if (all.domain_name && wbs) form.setFieldsValue({ account_name: `${all.domain_name} ${wbs.wbs_name}` })
             }
@@ -348,7 +367,18 @@ export default function AccountsPage() {
               </Form.Item>
             </Col>
             <Col span={10}>
-              <Form.Item name="domain_name" label="도메인명" rules={[{ required: true, message: '도메인명을 입력해주세요' }]}>
+              <Form.Item name="domain_name" label="도메인명" rules={[
+                { required: true, message: '도메인명을 입력해주세요' },
+                ...(isSellmate ? [{
+                  validator: (_: unknown, value: string) => {
+                    const v = (value ?? '').trim()
+                    if (!v) return Promise.resolve()
+                    if (v.includes('..')) return Promise.reject(new Error('도메인명에 연속된 점(..)을 사용할 수 없습니다'))
+                    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v)) return Promise.reject(new Error('도메인명은 영문·숫자로 시작하고 영문, 숫자, ., _, - 만 사용할 수 있습니다'))
+                    return Promise.resolve()
+                  },
+                }] : []),
+              ]}>
                 <Input placeholder="예: sabang.net" />
               </Form.Item>
             </Col>
@@ -367,7 +397,7 @@ export default function AccountsPage() {
             </Col>
             <Col span={12}>
               <Form.Item name="wbs_id" label="OMS" rules={[{ required: true, message: 'OMS를 선택해주세요' }]}>
-                <Select placeholder="OMS 선택" options={wbsList.map(w => ({ value: w.wbs_id, label: w.wbs_name }))} />
+                <Select placeholder="OMS 선택" options={wbsList.map(w => ({ value: w.wbs_id, label: isSupportedWbsType(w.wbs_type) ? w.wbs_name : `${w.wbs_name} (미지원)`, disabled: !isSupportedWbsType(w.wbs_type) }))} />
               </Form.Item>
             </Col>
           </Row>
@@ -452,9 +482,12 @@ export default function AccountsPage() {
               <Input placeholder="템플릿 ID (선택)" />
             </Form.Item>
           )}
-          <Form.Item name="api_url" label="API URL" rules={[{ required: true, message: 'API URL을 입력해주세요' }]}>
-            <Input placeholder="https://api.example.com" />
+          <Form.Item name="api_url" label="API URL" rules={[{ required: true, message: 'OMS와 도메인명을 입력하면 API URL이 자동 생성됩니다' }]}>
+            <Input disabled placeholder="OMS와 도메인명을 입력하면 자동 생성됩니다" />
           </Form.Item>
+          {editing && editing.api_url && generatedApiUrl && editing.api_url !== generatedApiUrl && (
+            <Alert type="warning" showIcon style={{ marginBottom: 16 }} message={`저장 시 API URL이 변경됩니다 (기존: ${editing.api_url})`} />
+          )}
           <Form.Item name="auth_type" label="키 유형" rules={[{ required: true }]}>
             <Radio.Group>
               <Radio value="query">Query (Partner/Domain Key)</Radio>
