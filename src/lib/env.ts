@@ -18,6 +18,8 @@ const API_URLS: Record<AppEnv, string> = {
 }
 
 const STORAGE_KEY = 'admin_env'
+// 다른 탭의 환경 전환 감지용
+export const ENV_STORAGE_KEY = STORAGE_KEY
 
 // 실행 위치에 따라 선택 가능한 환경과 기본값이 달라진다.
 export const AVAILABLE_ENVS: AppEnv[] = import.meta.env.DEV
