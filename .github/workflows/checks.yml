@@ -1,0 +1,33 @@
+name: Checks
+
+# main 에 머지하면 deploy-prod.yml 이 바로 운영에 배포한다. 타입 오류·빌드 실패가 운영까지 가지 않도록 PR 에서 막는다.
+# 이 잡을 브랜치 보호의 required check 로 걸면, 잡 이름(build)을 바꿀 때 그 설정도 같이 바꿔야 한다.
+#
+# eslint 는 아직 넣지 않았다. 기존 오류(AccountsPage 등 3건)를 정리한 뒤 'npm run lint' 단계를 추가한다.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # deploy-prod.yml 과 같은 Node 버전.
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # tsc -b(타입 검사) + vite build. 배포와 같은 명령이다. VITE_GOOGLE_CLIENT_ID 는 빌드 성공 여부와 무관해 넣지 않는다.
+      - name: Build
+        run: npm run build

@@ -1,0 +1,42 @@
+name: Dependabot Notify
+
+# Dependabot 이 보안 업데이트 PR 을 열면 텔레그램으로 알린다.
+# dependabot.yml 에서 버전 업데이트 PR 을 껐으므로(open-pull-requests-limit: 0) 여기 오는 PR 은 보안 업데이트다.
+#
+# pull_request 가 아니라 pull_request_target 인 이유: Dependabot 이 연 PR 의 pull_request 워크플로는
+# Actions 시크릿 대신 Dependabot 시크릿만 읽는데, Dependabot 시크릿은 등록 권한이 없다.
+# pull_request_target 은 기본 브랜치(main)의 워크플로·코드로 돌고 Actions 시크릿을 읽는다.
+# 그 대가로 PR 코드를 체크아웃하거나 실행하면 안 된다. 이 잡은 기본 브랜치를 체크아웃해 알림 스크립트만 쓰고,
+# PR 에서는 제목·주소만 env 로 받는다. 이 규칙을 깨는 단계를 추가하지 않는다.
+#
+# 고칠 버전이 아직 없는 취약점은 PR 이 열리지 않아 여기로 오지 않는다. vuln-check.yml 주간 실행이 함께 잡는다.
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  telegram:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # PR 제목은 env 로만 넘긴다. run 스크립트에 직접 끼워 넣으면 제목에 든 문자가 셸 명령으로 실행될 수 있다.
+      - name: Telegram 알림
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          REPO: ${{ github.repository }}
+        run: |
+          export TEXT="[${REPO}] Dependabot 보안 업데이트 PR (→ ${BASE})
+          ${PR_TITLE}
+          ${PR_URL}"
+          .github/scripts/telegram-notify.sh
