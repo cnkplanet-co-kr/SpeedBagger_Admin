@@ -18,6 +18,20 @@ function keyKeepHint(hint?: string) {
   return `비워 두면 기존 키를 유지합니다${hint ? ` (현재 ${hint})` : ''}`
 }
 
+function getApiErrorMessage(e: unknown, fallback: string): string {
+  if (typeof e === 'object' && e !== null && 'error' in e) {
+    const msg = (e as { error?: unknown }).error
+    if (typeof msg === 'string' && msg) return msg
+  }
+  return fallback
+}
+
+function nextAccountSeq(map: Map<number, number>, accountId: number): number {
+  const next = (map.get(accountId) ?? 0) + 1
+  map.set(accountId, next)
+  return next
+}
+
 export default function AccountsPage() {
   const location = useLocation()
   const appliedState = useRef(false)
@@ -34,6 +48,16 @@ export default function AccountsPage() {
   const [fetchedWarehouses, setFetchedWarehouses] = useState<{ id: number; name: string }[]>([])
   const [editShippers, setEditShippers] = useState<Shipper[]>([])
   const [editShops, setEditShops] = useState<Shop[]>([])
+  const [syncingShipperIds, setSyncingShipperIds] = useState<Set<number>>(() => new Set())
+  const [syncingShopIds, setSyncingShopIds] = useState<Set<number>>(() => new Set())
+  const syncingShipperIdsRef = useRef<Set<number>>(new Set())
+  const syncingShopIdsRef = useRef<Set<number>>(new Set())
+  const loadAccountsSeqRef = useRef(0)
+  const shipperFetchSeqRef = useRef<Map<number, number>>(new Map())
+  const shopFetchSeqRef = useRef<Map<number, number>>(new Map())
+  const activeEditAccountIdRef = useRef<number | null>(null)
+  const activeShipperAccountIdRef = useRef<number | null>(null)
+  const activeShopAccountIdRef = useRef<number | null>(null)
   const [form] = Form.useForm()
 
   // 화주 모달 (테이블 버튼)
@@ -74,20 +98,35 @@ export default function AccountsPage() {
   const isSellmate = ['sellmate', 'sellmate-wms'].includes((selectedWbs?.wbs_type ?? '').trim().toLowerCase())
   const showReqBody = printType === 'CJ' || printType === 'PO'
 
+  const editingAccountId = editing?.account_id ?? null
+  const editingWbsId = editing?.wbs_id ?? null
+
+  useEffect(() => {
+    activeEditAccountIdRef.current = modalOpen ? (editing?.account_id ?? null) : null
+  }, [modalOpen, editing?.account_id])
+
+  useEffect(() => {
+    activeShipperAccountIdRef.current = shipperModalOpen ? (shipperAccount?.account_id ?? null) : null
+  }, [shipperModalOpen, shipperAccount?.account_id])
+
+  useEffect(() => {
+    activeShopAccountIdRef.current = shopModalOpen ? (shopAccount?.account_id ?? null) : null
+  }, [shopModalOpen, shopAccount?.account_id])
+
   useEffect(() => {
     if (!modalOpen || !selectedWbs) return
     // 기존 계정의 미지원 OMS는 저장된 api_url을 비우지 않아 비활성화 등 무관한 수정이 가능하도록 유지한다.
-    if (editing && !isSupportedWbsType(selectedWbs.wbs_type) && editing.wbs_id === wbsId) return
+    if (editingAccountId !== null && !isSupportedWbsType(selectedWbs.wbs_type) && editingWbsId === wbsId) return
     const generated = buildWbsApiUrl(selectedWbs.wbs_type, domainName)
     form.setFieldValue('api_url', generated)
-  }, [modalOpen, selectedWbs?.wbs_type, domainName, editing, wbsId, form])
+  }, [modalOpen, selectedWbs?.wbs_type, domainName, editingAccountId, editingWbsId, wbsId, form])
 
   // sellmate-wms 는 화주가 여럿인 3PL 창고를 전제로 하므로 계정 유형 기본값을 WMS(3PL) 로 둔다.
   // 신규 등록이거나 수정 중에 OMS 를 바꾼 경우에만 — 저장된 계정을 열자마자 유형을 덮지 않는다.
   // 기본값일 뿐이라 관리자가 ONE 으로 바꾸는 것은 막지 않는다.
   useEffect(() => {
-    if (isSellmateWms && (!editing || editing.wbs_id !== wbsId)) form.setFieldValue('account_type', 'WMS')
-  }, [isSellmateWms, wbsId, editing, form])
+    if (isSellmateWms && (editingAccountId === null || editingWbsId !== wbsId)) form.setFieldValue('account_type', 'WMS')
+  }, [isSellmateWms, wbsId, editingAccountId, editingWbsId, form])
 
   async function loadBasic() {
     const [p, w] = await Promise.all([api.getPartners(), api.getWBS()])
@@ -96,10 +135,120 @@ export default function AccountsPage() {
   }
 
   async function loadAccounts() {
+    const seq = ++loadAccountsSeqRef.current
     setLoading(true)
-    try { setAccounts(await api.getAccounts()) }
-    catch { message.error('계정 목록을 불러오는 데 실패했습니다.') }
-    finally { setLoading(false) }
+    try {
+      const list = await api.getAccounts()
+      if (seq !== loadAccountsSeqRef.current) return
+      setAccounts(list)
+      setEditing(prev => (prev ? list.find(a => a.account_id === prev.account_id) ?? prev : prev))
+      setShipperAccount(prev => (prev ? list.find(a => a.account_id === prev.account_id) ?? prev : prev))
+      setShopAccount(prev => (prev ? list.find(a => a.account_id === prev.account_id) ?? prev : prev))
+    }
+    catch {
+      if (seq === loadAccountsSeqRef.current) {
+        message.error('계정 목록을 불러오는 데 실패했습니다.')
+      }
+    }
+    finally {
+      if (seq === loadAccountsSeqRef.current) setLoading(false)
+    }
+  }
+
+  async function handleFetchEditShippers(accountId: number) {
+    const seq = nextAccountSeq(shipperFetchSeqRef.current, accountId)
+    try {
+      const data = await api.getShippers({ account_id: accountId })
+      if (seq !== shipperFetchSeqRef.current.get(accountId) || activeEditAccountIdRef.current !== accountId) return
+      setEditShippers(data)
+      message.success(`${data.length}개 화주를 불러왔습니다.`)
+    } catch (e: unknown) {
+      if (seq !== shipperFetchSeqRef.current.get(accountId) || activeEditAccountIdRef.current !== accountId) return
+      message.error(getApiErrorMessage(e, '화주 목록을 불러오는 데 실패했습니다.'))
+    }
+  }
+
+  async function handleFetchEditShops(accountId: number) {
+    const seq = nextAccountSeq(shopFetchSeqRef.current, accountId)
+    try {
+      const data = await api.getShops({ account_id: accountId })
+      if (seq !== shopFetchSeqRef.current.get(accountId) || activeEditAccountIdRef.current !== accountId) return
+      setEditShops(data)
+      message.success(`${data.length}개 판매처를 불러왔습니다.`)
+    } catch (e: unknown) {
+      if (seq !== shopFetchSeqRef.current.get(accountId) || activeEditAccountIdRef.current !== accountId) return
+      message.error(getApiErrorMessage(e, '판매처 목록을 불러오는 데 실패했습니다.'))
+    }
+  }
+
+  async function handleSyncShippers(accountId: number) {
+    if (syncingShipperIdsRef.current.has(accountId)) return
+    syncingShipperIdsRef.current.add(accountId)
+    setSyncingShipperIds(new Set(syncingShipperIdsRef.current))
+    const toastKey = `syncS-${accountId}`
+    message.loading({ content: '수집 중...', key: toastKey, duration: 0 })
+    try {
+      let r: { count: number }
+      try {
+        r = await api.syncShippers(accountId)
+      } catch (e: unknown) {
+        message.error({ content: getApiErrorMessage(e, '화주 수집에 실패했습니다.'), key: toastKey })
+        return
+      }
+      message.success({ content: `화주 수집 완료 (${r.count}건)`, key: toastKey })
+      const seq = nextAccountSeq(shipperFetchSeqRef.current, accountId)
+      try {
+        const data = await api.getShippers({ account_id: accountId })
+        if (seq === shipperFetchSeqRef.current.get(accountId)) {
+          if (activeEditAccountIdRef.current === accountId) setEditShippers(data)
+          if (activeShipperAccountIdRef.current === accountId) setShippers(data)
+        }
+      } catch {
+        if (activeEditAccountIdRef.current === accountId || activeShipperAccountIdRef.current === accountId) {
+          message.warning('화주 수집은 완료됐지만 목록 갱신에 실패했습니다. 조회를 눌러주세요.')
+        }
+      } finally {
+        void loadAccounts()
+      }
+    } finally {
+      syncingShipperIdsRef.current.delete(accountId)
+      setSyncingShipperIds(new Set(syncingShipperIdsRef.current))
+    }
+  }
+
+  async function handleSyncShops(accountId: number) {
+    if (syncingShopIdsRef.current.has(accountId)) return
+    syncingShopIdsRef.current.add(accountId)
+    setSyncingShopIds(new Set(syncingShopIdsRef.current))
+    const toastKey = `syncSh-${accountId}`
+    message.loading({ content: '수집 중...', key: toastKey, duration: 0 })
+    try {
+      let r: { count: number }
+      try {
+        r = await api.syncShops(accountId)
+      } catch (e: unknown) {
+        message.error({ content: getApiErrorMessage(e, '판매처 수집에 실패했습니다.'), key: toastKey })
+        return
+      }
+      message.success({ content: `판매처 수집 완료 (${r.count}건)`, key: toastKey })
+      const seq = nextAccountSeq(shopFetchSeqRef.current, accountId)
+      try {
+        const data = await api.getShops({ account_id: accountId })
+        if (seq === shopFetchSeqRef.current.get(accountId)) {
+          if (activeEditAccountIdRef.current === accountId) setEditShops(data)
+          if (activeShopAccountIdRef.current === accountId) setShops(data)
+        }
+      } catch {
+        if (activeEditAccountIdRef.current === accountId || activeShopAccountIdRef.current === accountId) {
+          message.warning('판매처 수집은 완료됐지만 목록 갱신에 실패했습니다. 조회를 눌러주세요.')
+        }
+      } finally {
+        void loadAccounts()
+      }
+    } finally {
+      syncingShopIdsRef.current.delete(accountId)
+      setSyncingShopIds(new Set(syncingShopIdsRef.current))
+    }
   }
 
   useEffect(() => {
@@ -190,15 +339,21 @@ export default function AccountsPage() {
 
   // ── 화주 모달 ────────────────────────────────────────────────
   async function openShipperModal(r: ApiAccount) {
+    activeShipperAccountIdRef.current = r.account_id
     setShipperAccount(r)
     setShippers([])
     shipperForm.resetFields()
     shipperForm.setFieldsValue({ shipper_codes: r.shipper_codes ?? [] })
     setShipperModalOpen(true)
+    const seq = nextAccountSeq(shipperFetchSeqRef.current, r.account_id)
     try {
       const data = await api.getShippers({ account_id: r.account_id })
+      if (seq !== shipperFetchSeqRef.current.get(r.account_id) || activeShipperAccountIdRef.current !== r.account_id) return
       setShippers(data)
-    } catch { message.error('화주 목록을 불러오는 데 실패했습니다.') }
+    } catch {
+      if (seq !== shipperFetchSeqRef.current.get(r.account_id) || activeShipperAccountIdRef.current !== r.account_id) return
+      message.error('화주 목록을 불러오는 데 실패했습니다.')
+    }
   }
 
   async function handleShipperSave() {
@@ -220,15 +375,21 @@ export default function AccountsPage() {
 
   // ── 판매처 모달 ──────────────────────────────────────────────
   async function openShopModal(r: ApiAccount) {
+    activeShopAccountIdRef.current = r.account_id
     setShopAccount(r)
     setShops([])
     shopForm.resetFields()
     shopForm.setFieldsValue({ shop_codes: r.shop_codes ?? [] })
     setShopModalOpen(true)
+    const seq = nextAccountSeq(shopFetchSeqRef.current, r.account_id)
     try {
       const data = await api.getShops({ account_id: r.account_id })
+      if (seq !== shopFetchSeqRef.current.get(r.account_id) || activeShopAccountIdRef.current !== r.account_id) return
       setShops(data)
-    } catch { message.error('판매처 목록을 불러오는 데 실패했습니다.') }
+    } catch {
+      if (seq !== shopFetchSeqRef.current.get(r.account_id) || activeShopAccountIdRef.current !== r.account_id) return
+      message.error('판매처 목록을 불러오는 데 실패했습니다.')
+    }
   }
 
   async function handleShopSave() {
@@ -409,16 +570,10 @@ export default function AccountsPage() {
                   {(editing.shipper_codes?.length ?? 0) > 0 && <Tag color="blue">{editing.shipper_codes!.length}개 선택됨</Tag>}
                 </Space>
                 <Space>
-                  <Button size="small" onClick={async () => {
-                    const data = await api.getShippers({ account_id: editing.account_id })
-                    setEditShippers(data)
-                    message.success(`${data.length}개 화주를 불러왔습니다.`)
-                  }}>조회</Button>
-                  <Button size="small" icon={<SyncOutlined />} onClick={async () => {
-                    message.loading({ content: '수집 중...', key: 'syncS' })
-                    const r = await api.syncShippers(editing.account_id)
-                    message.success({ content: `화주 수집 완료 (${r.count}건)`, key: 'syncS' })
-                  }}>수집</Button>
+                  <Button size="small" disabled={syncingShipperIds.has(editing.account_id)}
+                    onClick={() => handleFetchEditShippers(editing.account_id)}>조회</Button>
+                  <Button size="small" icon={<SyncOutlined />} loading={syncingShipperIds.has(editing.account_id)}
+                    onClick={() => handleSyncShippers(editing.account_id)}>수집</Button>
                 </Space>
               </div>
               {editShippers.length > 0 && (
@@ -443,16 +598,10 @@ export default function AccountsPage() {
                   {(editing.shop_codes?.length ?? 0) > 0 && <Tag color="blue">{editing.shop_codes!.length}개 선택됨</Tag>}
                 </Space>
                 <Space>
-                  <Button size="small" onClick={async () => {
-                    const data = await api.getShops({ account_id: editing.account_id })
-                    setEditShops(data)
-                    message.success(`${data.length}개 판매처를 불러왔습니다.`)
-                  }}>조회</Button>
-                  <Button size="small" icon={<SyncOutlined />} onClick={async () => {
-                    message.loading({ content: '수집 중...', key: 'syncSh' })
-                    const r = await api.syncShops(editing.account_id)
-                    message.success({ content: `판매처 수집 완료 (${r.count}건)`, key: 'syncSh' })
-                  }}>수집</Button>
+                  <Button size="small" disabled={syncingShopIds.has(editing.account_id)}
+                    onClick={() => handleFetchEditShops(editing.account_id)}>조회</Button>
+                  <Button size="small" icon={<SyncOutlined />} loading={syncingShopIds.has(editing.account_id)}
+                    onClick={() => handleSyncShops(editing.account_id)}>수집</Button>
                 </Space>
               </div>
               {editShops.length > 0 && (
@@ -558,14 +707,8 @@ export default function AccountsPage() {
         onCancel={() => setShipperModalOpen(false)} onOk={handleShipperSave} confirmLoading={shipperSaving}
         width={560} destroyOnClose>
         <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'flex-end' }}>
-          <Button size="small" icon={<SyncOutlined />} onClick={async () => {
-            if (!shipperAccount) return
-            message.loading({ content: '수집 중...', key: 'syncS' })
-            const r = await api.syncShippers(shipperAccount.account_id)
-            const data = await api.getShippers({ account_id: shipperAccount.account_id })
-            setShippers(data)
-            message.success({ content: `화주 수집 완료 (${r.count}건)`, key: 'syncS' })
-          }}>수집 (DB저장)</Button>
+          <Button size="small" icon={<SyncOutlined />} loading={shipperAccount ? syncingShipperIds.has(shipperAccount.account_id) : false}
+            onClick={() => shipperAccount && handleSyncShippers(shipperAccount.account_id)}>수집 (DB저장)</Button>
         </div>
         <Form form={shipperForm} layout="vertical">
           {shippers.length === 0
@@ -588,14 +731,8 @@ export default function AccountsPage() {
         onCancel={() => setShopModalOpen(false)} onOk={handleShopSave} confirmLoading={shopSaving}
         width={560} destroyOnClose>
         <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'flex-end' }}>
-          <Button size="small" icon={<SyncOutlined />} onClick={async () => {
-            if (!shopAccount) return
-            message.loading({ content: '수집 중...', key: 'syncSh' })
-            const r = await api.syncShops(shopAccount.account_id)
-            const data = await api.getShops({ account_id: shopAccount.account_id })
-            setShops(data)
-            message.success({ content: `판매처 수집 완료 (${r.count}건)`, key: 'syncSh' })
-          }}>수집 (DB저장)</Button>
+          <Button size="small" icon={<SyncOutlined />} loading={shopAccount ? syncingShopIds.has(shopAccount.account_id) : false}
+            onClick={() => shopAccount && handleSyncShops(shopAccount.account_id)}>수집 (DB저장)</Button>
         </div>
         <Form form={shopForm} layout="vertical">
           {shops.length === 0
