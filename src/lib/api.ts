@@ -209,11 +209,32 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     if (!sameScope(scope, currentScope())) throw STALE_ERROR
     // options 를 그대로 다시 쓴다 — 본문은 모두 JSON 문자열이라 재사용해도 된다 (스트림·Blob 본문을 쓰게 되면 새로 만들어야 함)
     res = await rawFetch(scope.base, path, options, result.token)
+    // 방금 갱신한 토큰으로도 401 이면 토큰 서명 불일치·무효화 등으로 현재 세션을 이어갈 수 없다.
+    // 재시도 도중 다른 탭이 더 새 토큰으로 갱신했으면 그 토큰을 지우지 않고 일시 오류로 돌려준다.
+    if (res.status === 401) {
+      if (!sameScope(scope, currentScope())) throw STALE_ERROR
+      if (getStoredToken() !== result.token) {
+        throw { status: 401, error: '인증 정보가 갱신되었습니다. 잠시 후 다시 시도하세요.' }
+      }
+      notifyAuthExpired()
+      throw { status: 401, error: '세션이 만료되었습니다. 다시 로그인하세요.' }
+    }
   }
 
   if (res.status === 204) return undefined as T
-  const data = await res.json()
-  if (!res.ok) throw { status: res.status, ...data }
+  let data: unknown = null
+  try {
+    data = await res.json()
+  } catch {
+    if (!res.ok) {
+      throw { status: res.status, error: `서버 오류가 발생했습니다 (HTTP ${res.status}). 잠시 후 다시 시도하세요.` }
+    }
+    throw { status: res.status, error: `서버 응답을 해석할 수 없습니다 (HTTP ${res.status}).` }
+  }
+  if (!res.ok) {
+    const errObj = typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {}
+    throw { ...errObj, status: res.status }
+  }
   return data as T
 }
 
