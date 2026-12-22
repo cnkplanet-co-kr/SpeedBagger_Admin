@@ -1,10 +1,9 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useGoogleLogin } from '@react-oauth/google'
 import { Alert, Spin, Segmented } from 'antd'
 import logo from '../assets/logo.png'
 import { api } from '../lib/api'
-import { saveAuth } from '../lib/auth'
-import { setEnv, ENV_LABELS, AVAILABLE_ENVS } from '../lib/env'
+import { getEnv, setEnv, getApiBase, ENV_LABELS, AVAILABLE_ENVS, ENV_STORAGE_KEY } from '../lib/env'
 import type { AppEnv } from '../lib/env'
 import styles from './LoginPage.module.css'
 
@@ -17,12 +16,17 @@ interface Props {
 export default function LoginPage({ onApproved }: Props) {
   const [status, setStatus] = useState<AuthStatus>('idle')
   const [errorMsg, setErrorMsg] = useState('')
-  // 로그인 화면에서는 저장된 값과 무관하게 항상 '개발'을 기본 선택으로 둔다.
-  const LOGIN_DEFAULT_ENV: AppEnv = 'dev'
-  const [env, setEnvState] = useState<AppEnv>(LOGIN_DEFAULT_ENV)
+  // 마지막으로 고른 환경을 그대로 보여준다 (처음이면 기본값).
+  // 화면이 뜰 때 환경을 저장소에 쓰지 않는다 — 쓰면 다른 탭에 환경 변경 이벤트가 가서 탭끼리 서로 새로고침시킨다.
+  const [env, setEnvState] = useState<AppEnv>(getEnv())
 
+  // 다른 탭에서 고른 환경을 따라간다 (로그인 요청은 저장된 환경으로 가므로 화면 표시도 맞춘다)
   useEffect(() => {
-    setEnv(LOGIN_DEFAULT_ENV)
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === ENV_STORAGE_KEY || e.key === null) setEnvState(getEnv())
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
   }, [])
 
   function changeEnv(next: AppEnv) {
@@ -30,18 +34,17 @@ export default function LoginPage({ onApproved }: Props) {
     setEnvState(next)
   }
 
+  // 로그인 버튼을 누를 때의 백엔드 — Google 계정 선택 중 환경이 바뀌면 콜백에서 로그인을 중단한다
+  const loginBaseRef = useRef<string | null>(null)
+
   const login = useGoogleLogin({
     onSuccess: async ({ access_token }) => {
       setStatus('loading')
       try {
-        const res = await api.googleLogin(access_token)
+        const res = await api.googleLogin(access_token, loginBaseRef.current ?? undefined)
 
         if (res.status === 'approved' && res.token && res.user) {
-          saveAuth(res.token, {
-            id: res.user.id,
-            email: res.user.email,
-            name: res.user.name,
-          })
+          // 로그인 ID·토큰은 api.googleLogin 이 쿠키 잠금 안에서 이미 저장했다
           onApproved({ name: res.user.name, email: res.user.email })
         } else if (res.status === 'pending') {
           setStatus('pending')
@@ -49,9 +52,12 @@ export default function LoginPage({ onApproved }: Props) {
           setStatus('rejected')
         }
       } catch (err: unknown) {
-        const e = err as { error?: string }
-        if (e?.error?.includes('pending') || (err as { status?: number })?.status === 403) {
+        const e = err as { error?: string; authStatus?: string }
+        // 서버는 승인 대기·거절 모두 403 + 본문 status 로 알려준다
+        if (e?.authStatus === 'pending') {
           setStatus('pending')
+        } else if (e?.authStatus === 'rejected') {
+          setStatus('rejected')
         } else {
           setErrorMsg(e?.error ?? '로그인 중 오류가 발생했습니다.')
           setStatus('idle')
@@ -83,6 +89,7 @@ export default function LoginPage({ onApproved }: Props) {
           <Segmented<AppEnv>
             value={env}
             onChange={changeEnv}
+            disabled={status === 'loading'} // 로그인 응답을 기다리는 동안 환경을 바꾸지 못하게
             options={AVAILABLE_ENVS.map((e) => ({ label: ENV_LABELS[e], value: e }))}
             className={env === 'dev' ? 'env-switch-dev' : undefined}
           />
@@ -95,7 +102,7 @@ export default function LoginPage({ onApproved }: Props) {
 
         <button
           className={styles.googleBtn}
-          onClick={() => { setErrorMsg(''); login() }}
+          onClick={() => { setErrorMsg(''); loginBaseRef.current = getApiBase(); login() }}
           disabled={status === 'loading'}
         >
           {status === 'loading' ? <Spin size="small" /> : <GoogleIcon />}
