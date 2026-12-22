@@ -39,6 +39,14 @@ export interface Account {
   is_active: string
 }
 
+export type WaybillType = 'DOMESTIC' | 'OVERSEAS'
+
+export interface ApiAccountOverseas {
+  country_code: string
+  partner_code: string
+  partner_name: string
+}
+
 export interface ApiAccount {
   account_id: number
   partner_id: number
@@ -64,16 +72,23 @@ export interface ApiAccount {
   print_type_req_body_hint?: string
   print_content_type?: number  // 출력내용 (0: 일반, 1: 상품출력제외)
   waybill_template?: string
+  waybill_type?: WaybillType
+  overseas?: ApiAccountOverseas | null
   warehouse_id?: number
   shipper_codes?: string[] | null
   shop_codes?: string[] | null
 }
 
+export type ApiAccountOverseasPayload =
+  | { waybill_type?: 'DOMESTIC'; overseas?: null }
+  | { waybill_type: 'OVERSEAS'; overseas: ApiAccountOverseas }
+
 // 계정 등록·수정 요청. 키는 응답에는 없고 요청에만 있다.
-export type ApiAccountInput = Partial<ApiAccount> & {
-  partner_key?: string
-  domain_key?: string
-}
+export type ApiAccountInput = Partial<Omit<ApiAccount, 'waybill_type' | 'overseas'>> &
+  ApiAccountOverseasPayload & {
+    partner_key?: string
+    domain_key?: string
+  }
 
 export interface Machine {
   machine_id: number
