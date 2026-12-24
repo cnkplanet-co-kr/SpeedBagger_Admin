@@ -8,10 +8,94 @@ import { PlusOutlined, ReloadOutlined, SyncOutlined, TeamOutlined, ShopOutlined,
 import { useLocation } from 'react-router-dom'
 import { api } from '../../lib/api'
 import { isWmsAccount, usesWarehouse, buildWbsApiUrl, isSupportedWbsType } from '../../lib/accountType'
-import type { ApiAccount, Partner, WBS, Shipper, Shop } from '../../lib/api'
+import type { ApiAccount, ApiAccountOverseas, ApiAccountOverseasPayload, Partner, WBS, Shipper, Shop } from '../../lib/api'
 import styles from './AccountsPage.module.css'
 
 const { TextArea } = Input
+
+const OVERSEAS_COUNTRY_OPTIONS = [
+  { value: '', label: '미사용' },
+  { value: 'JP', label: 'JP (일본)' },
+]
+
+const OVERSEAS_PARTNER_CODE_MIN = 3
+const OVERSEAS_PARTNER_CODE_MAX = 20
+const OVERSEAS_PARTNER_NAME_MIN = 3
+const OVERSEAS_PARTNER_NAME_MAX = 100
+
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) return true
+  }
+  return false
+}
+
+type NormalizedOverseasState =
+  | { waybill_type: 'DOMESTIC'; overseas: null }
+  | { waybill_type: 'OVERSEAS'; overseas: ApiAccountOverseas }
+
+function getInitialOverseasState(account: ApiAccount | null): NormalizedOverseasState {
+  const countryCode = (account?.overseas?.country_code ?? '').trim().toUpperCase()
+  if (account?.waybill_type === 'OVERSEAS' && countryCode) {
+    return {
+      waybill_type: 'OVERSEAS',
+      overseas: {
+        country_code: countryCode,
+        partner_code: (account.overseas?.partner_code ?? '').trim(),
+        partner_name: (account.overseas?.partner_name ?? '').trim(),
+      },
+    }
+  }
+  return { waybill_type: 'DOMESTIC', overseas: null }
+}
+
+function isOverseasStateEqual(a: NormalizedOverseasState, b: NormalizedOverseasState): boolean {
+  if (a.waybill_type !== b.waybill_type) return false
+  if (a.waybill_type === 'DOMESTIC' && b.waybill_type === 'DOMESTIC') return true
+  if (a.waybill_type === 'OVERSEAS' && b.waybill_type === 'OVERSEAS') {
+    return (
+      a.overseas.country_code === b.overseas.country_code &&
+      a.overseas.partner_code === b.overseas.partner_code &&
+      a.overseas.partner_name === b.overseas.partner_name
+    )
+  }
+  return false
+}
+
+function buildOverseasPayload(
+  initial: NormalizedOverseasState,
+  isEdit: boolean,
+  isSellmateOms: boolean,
+  rawCountryCode: string,
+  rawPartnerCode: string,
+  rawPartnerName: string,
+): ApiAccountOverseasPayload | null {
+  const countryCode = rawCountryCode.trim().toUpperCase()
+  const next: NormalizedOverseasState =
+    isSellmateOms && countryCode
+      ? {
+          waybill_type: 'OVERSEAS',
+          overseas: {
+            country_code: countryCode,
+            partner_code: rawPartnerCode.trim(),
+            partner_name: rawPartnerName.trim(),
+          },
+        }
+      : { waybill_type: 'DOMESTIC', overseas: null }
+
+  if (!isEdit) {
+    return next.waybill_type === 'OVERSEAS'
+      ? { waybill_type: 'OVERSEAS', overseas: next.overseas }
+      : null
+  }
+  if (isOverseasStateEqual(initial, next)) {
+    return null
+  }
+  return next.waybill_type === 'OVERSEAS'
+    ? { waybill_type: 'OVERSEAS', overseas: next.overseas }
+    : { waybill_type: 'DOMESTIC', overseas: null }
+}
 
 // 저장된 키는 다시 볼 수 없다(쓰기 전용). 끝 4자리로 어떤 키인지만 알려준다.
 function keyKeepHint(hint?: string) {
@@ -45,6 +129,7 @@ export default function AccountsPage() {
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<ApiAccount | null>(null)
   const [saving, setSaving] = useState(false)
+  const initialOverseasRef = useRef<NormalizedOverseasState>({ waybill_type: 'DOMESTIC', overseas: null })
   const [fetchedWarehouses, setFetchedWarehouses] = useState<{ id: number; name: string }[]>([])
   const [editShippers, setEditShippers] = useState<Shipper[]>([])
   const [editShops, setEditShops] = useState<Shop[]>([])
@@ -85,17 +170,25 @@ export default function AccountsPage() {
   const accountType = Form.useWatch('account_type', form)
   const authType = Form.useWatch('auth_type', form)
   const domainName = Form.useWatch('domain_name', form)
+  const overseasCountryCode = ((Form.useWatch('overseas_country_code', form) as string | undefined) ?? '').trim().toUpperCase()
+  const overseasCountryOptions =
+    overseasCountryCode && !OVERSEAS_COUNTRY_OPTIONS.some(opt => opt.value === overseasCountryCode)
+      ? [...OVERSEAS_COUNTRY_OPTIONS, { value: overseasCountryCode, label: `${overseasCountryCode} (미등록)` }]
+      : OVERSEAS_COUNTRY_OPTIONS
   // 키 입력이 필요한 경우: 신규 등록, 저장된 키가 없음, 키 유형(query↔bearer)을 바꿔 기존 키의 의미가 달라짐
   const keyRequired = (saved?: boolean) => !editing || !saved || authType !== editing.auth_type
   // 출력 요청 Body 입력이 필요한 경우: 신규 등록, 저장된 Body 없음, 출력 유형을 바꿔 기존 Body 를 쓸 수 없음
   const reqBodyRequired = !editing || !editing.print_type_req_body_set || printType !== editing.print_type
   const selectedWbs = wbsList.find(w => w.wbs_id === wbsId)
   const generatedApiUrl = selectedWbs ? buildWbsApiUrl(selectedWbs.wbs_type, domainName) : ''
+  const normalizedWbsType = (selectedWbs?.wbs_type ?? '').trim().toLowerCase()
   const hasWarehouse = usesWarehouse(selectedWbs?.wbs_type)
-  const isEzadmin = selectedWbs?.wbs_type === 'ezadmin'
-  const isSellmateWms = (selectedWbs?.wbs_type ?? '').trim().toLowerCase() === 'sellmate-wms'
+  const isEzadmin = normalizedWbsType === 'ezadmin'
+  const isSellmateWms = normalizedWbsType === 'sellmate-wms'
   // 출력내용(상품출력제외)은 sellmate / sellmate-wms 계정에서만 쓴다. 그 외 OMS 로 저장하면 handleSubmit 에서 0 으로 내린다.
-  const isSellmate = ['sellmate', 'sellmate-wms'].includes((selectedWbs?.wbs_type ?? '').trim().toLowerCase())
+  const isSellmate = ['sellmate', 'sellmate-wms'].includes(normalizedWbsType)
+  // 해외 운송장 정보는 셀메이트(wbs_type=sellmate)에서만 표시한다.
+  const isSellmateOms = normalizedWbsType === 'sellmate'
   const showReqBody = printType === 'CJ' || printType === 'PO'
 
   const editingAccountId = editing?.account_id ?? null
@@ -269,15 +362,31 @@ export default function AccountsPage() {
   function openAdd() {
     if (!selectedPartnerId) { message.warning('거래처를 먼저 선택해주세요.'); return }
     setEditing(null)
+    initialOverseasRef.current = { waybill_type: 'DOMESTIC', overseas: null }
     setFetchedWarehouses([])
     setEditShippers([])
     setEditShops([])
     form.resetFields()
-    form.setFieldsValue({ partner_id: selectedPartnerId, is_active: 'Y', account_type: 'ONE', delv_type: '0', print_type: '', print_content_type: 0, auth_type: 'query' })
+    form.setFieldsValue({
+      partner_id: selectedPartnerId,
+      is_active: 'Y',
+      account_type: 'ONE',
+      delv_type: '0',
+      print_type: '',
+      print_content_type: 0,
+      auth_type: 'query',
+      overseas_country_code: '',
+      overseas_partner_code: '',
+      overseas_partner_name: '',
+    })
     setModalOpen(true)
   }
 
   async function openEdit(r: ApiAccount) {
+    const wbs = wbsList.find(w => w.wbs_id === r.wbs_id)
+    // wbsList 로딩 순서와 무관하게 서버 응답 기준으로 해외 설정 초기값을 고정한다.
+    const initialOverseas = getInitialOverseasState(r)
+    initialOverseasRef.current = initialOverseas
     setEditing(r)
     setFetchedWarehouses([])
     setEditShippers([])
@@ -285,12 +394,14 @@ export default function AccountsPage() {
     form.resetFields()
     form.setFieldsValue({
       ...r,
+      overseas_country_code: initialOverseas.waybill_type === 'OVERSEAS' ? initialOverseas.overseas.country_code : '',
+      overseas_partner_code: initialOverseas.waybill_type === 'OVERSEAS' ? initialOverseas.overseas.partner_code : '',
+      overseas_partner_name: initialOverseas.waybill_type === 'OVERSEAS' ? initialOverseas.overseas.partner_name : '',
       print_type_req_body: r.print_type_req_body
         ? (typeof r.print_type_req_body === 'object' ? JSON.stringify(r.print_type_req_body, null, 2) : r.print_type_req_body)
         : '',
     })
     setModalOpen(true)
-    const wbs = wbsList.find(w => w.wbs_id === r.wbs_id)
     if (usesWarehouse(wbs?.wbs_type)) {
       try { setFetchedWarehouses(await api.getWarehouses(r.account_id)) } catch { /* ignore */ }
     }
@@ -313,10 +424,37 @@ export default function AccountsPage() {
       if (values.domain_name === editing.domain_name) delete values.domain_name
       delete values.wbs_id
     }
+    // 해외 운송장 폼 보조 필드는 API 요청 본문에서 제거한다.
+    const rawCountryCode = String(values.overseas_country_code ?? '')
+    const rawPartnerCode = String(values.overseas_partner_code ?? '')
+    const rawPartnerName = String(values.overseas_partner_name ?? '')
+    delete values.overseas_country_code
+    delete values.overseas_partner_code
+    delete values.overseas_partner_name
+    delete values.waybill_type
+    delete values.overseas
+
     // 출력내용 칸은 sellmate 계열에서만 보여 숨겨지면 요청에서 빠지고 서버는 기존 값을 유지한다.
     // sellmate 에서 상품출력제외를 켠 뒤 다른 OMS 로 바꾸면 1 이 남아 스캔이 실패하므로 0 으로 내린다.
     // WBS 목록을 아직 못 받아 종류를 모를 때는 건드리지 않는다.
     if (selectedWbs && !isSellmate) values.print_content_type = 0
+    // 해외 운송장 정보는 초기값과 비교해 실제 변경이 있을 때만 후속 처리한다.
+    // 최종 저장 OMS 가 sellmate 이면 선택된 국가값에 따라, 타 OMS 이면 국내(삭제) 기준으로 비교한다.
+    // WBS 목록을 아직 못 받아 종류를 모를 때는 기존 값을 건드리지 않는다.
+    if (selectedWbs) {
+      const overseasPayload = buildOverseasPayload(
+        initialOverseasRef.current,
+        Boolean(editing),
+        isSellmateOms,
+        rawCountryCode,
+        rawPartnerCode,
+        rawPartnerName,
+      )
+      if (overseasPayload) {
+        values.waybill_type = overseasPayload.waybill_type
+        values.overseas = overseasPayload.overseas
+      }
+    }
     // 키는 쓰기 전용이라 수정 폼에서 비어 있다. 비워 두면 요청에서 빼서 기존 키를 유지한다.
     for (const k of ['partner_key', 'domain_key'] as const) {
       if (!values[k]?.trim()) delete values[k]
@@ -629,6 +767,81 @@ export default function AccountsPage() {
           ) : (
             <Form.Item name="waybill_template" label="운송장 템플릿">
               <Input placeholder="템플릿 ID (선택)" />
+            </Form.Item>
+          )}
+          {isSellmateOms && (
+            <Form.Item label="해외 운송장 정보" style={{ marginBottom: 16 }}>
+              <div className={styles.waybillOverseasRow} role="group" aria-label="해외 운송장 정보">
+                <Form.Item name="overseas_country_code" className={styles.overseasCountry}>
+                  <Select
+                    aria-label="해외 국가"
+                    options={overseasCountryOptions}
+                    onChange={v => {
+                      if (!v) {
+                        form.setFields([
+                          { name: 'overseas_partner_code', value: '', errors: [] },
+                          { name: 'overseas_partner_name', value: '', errors: [] },
+                        ])
+                      }
+                    }}
+                  />
+                </Form.Item>
+                <Form.Item
+                  name="overseas_partner_code"
+                  dependencies={['overseas_country_code']}
+                  className={styles.overseasCode}
+                  rules={[
+                    {
+                      validator: (_: unknown, value: string) => {
+                        const country = String(form.getFieldValue('overseas_country_code') ?? '').trim()
+                        if (!country) return Promise.resolve()
+                        const v = (value ?? '').trim()
+                        if (!v) return Promise.reject(new Error('거래처코드를 입력해주세요'))
+                        if (!/^[0-9A-Za-z]+$/.test(v)) return Promise.reject(new Error('영문과 숫자만 입력할 수 있습니다'))
+                        if (v.length < OVERSEAS_PARTNER_CODE_MIN) return Promise.reject(new Error(`${OVERSEAS_PARTNER_CODE_MIN}자 이상 입력해주세요`))
+                        if (v.length > OVERSEAS_PARTNER_CODE_MAX) return Promise.reject(new Error(`${OVERSEAS_PARTNER_CODE_MAX}자 이내로 입력해주세요`))
+                        return Promise.resolve()
+                      },
+                    },
+                  ]}
+                >
+                  <Input
+                    aria-label="해외 거래처코드"
+                    placeholder="거래처코드 (3자 이상)"
+                    maxLength={OVERSEAS_PARTNER_CODE_MAX}
+                    disabled={!overseasCountryCode}
+                    onBlur={e => form.setFieldValue('overseas_partner_code', e.target.value.trim())}
+                  />
+                </Form.Item>
+                <Form.Item
+                  name="overseas_partner_name"
+                  dependencies={['overseas_country_code']}
+                  className={styles.overseasName}
+                  rules={[
+                    {
+                      validator: (_: unknown, value: string) => {
+                        const country = String(form.getFieldValue('overseas_country_code') ?? '').trim()
+                        if (!country) return Promise.resolve()
+                        const v = (value ?? '').trim()
+                        const len = Array.from(v).length
+                        if (!v) return Promise.reject(new Error('거래처명을 입력해주세요'))
+                        if (len < OVERSEAS_PARTNER_NAME_MIN) return Promise.reject(new Error(`${OVERSEAS_PARTNER_NAME_MIN}자 이상 입력해주세요`))
+                        if (len > OVERSEAS_PARTNER_NAME_MAX) return Promise.reject(new Error(`${OVERSEAS_PARTNER_NAME_MAX}자 이내로 입력해주세요`))
+                        if (hasControlChar(v)) return Promise.reject(new Error('제어문자는 입력할 수 없습니다'))
+                        return Promise.resolve()
+                      },
+                    },
+                  ]}
+                >
+                  <Input
+                    aria-label="해외 거래처명"
+                    placeholder="거래처명 (3자 이상)"
+                    maxLength={OVERSEAS_PARTNER_NAME_MAX}
+                    disabled={!overseasCountryCode}
+                    onBlur={e => form.setFieldValue('overseas_partner_name', e.target.value.trim())}
+                  />
+                </Form.Item>
+              </div>
             </Form.Item>
           )}
           <Form.Item name="api_url" label="API URL" rules={[{ required: true, message: 'OMS와 도메인명을 입력하면 API URL이 자동 생성됩니다' }]}>

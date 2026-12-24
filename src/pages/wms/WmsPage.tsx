@@ -54,15 +54,21 @@ export default function WmsPage() {
   async function handleSubmit() {
     const values = await form.validateFields()
 
-    const isDuplicate = data.some(w =>
-      w.wbs_type === values.wbs_type && w.wbs_id !== editing?.wbs_id
-    )
-    if (isDuplicate) {
-      message.error('OMS 유형이 중복되어 추가할 수 없습니다.')
-      return
+    if (!editing) {
+      const isDuplicate = data.some(w => w.wbs_type === values.wbs_type)
+      if (isDuplicate) {
+        message.error('OMS 유형이 중복되어 추가할 수 없습니다.')
+        return
+      }
     }
 
-    const payload = { ...values, is_active: values.is_active ? 'Y' : 'N' }
+    const payload = editing
+      ? {
+          wbs_name: values.wbs_name,
+          wbs_desc: values.wbs_desc,
+          is_active: values.is_active ? 'Y' : 'N',
+        }
+      : { ...values, is_active: values.is_active ? 'Y' : 'N' }
     setSaving(true)
     try {
       if (editing) {
@@ -151,8 +157,13 @@ export default function WmsPage() {
           <Form.Item name="wbs_name" label="OMS 명칭" rules={[{ required: true, message: '명칭을 입력해주세요' }]}>
             <Input placeholder="예: 사방넷" />
           </Form.Item>
-          <Form.Item name="wbs_type" label="유형" rules={[{ required: true, message: '유형을 입력해주세요' }]}>
-            <Input placeholder="예: sabangnet, sellmate, ezadmin" />
+          <Form.Item
+            name="wbs_type"
+            label="유형"
+            rules={[{ required: true, message: '유형을 입력해주세요' }]}
+            extra={editing ? 'OMS 유형은 등록 후 변경할 수 없습니다.' : undefined}
+          >
+            <Input placeholder="예: sabangnet, sellmate, ezadmin" disabled={Boolean(editing)} />
           </Form.Item>
           <Form.Item name="wbs_desc" label="설명">
             <Input placeholder="간단한 설명" />
