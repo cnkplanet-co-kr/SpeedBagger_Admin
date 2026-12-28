@@ -43,3 +43,28 @@
   border-radius: 8px;
   background: #FAFAFA;
 }
+
+.waybillOverseasRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+}
+
+.overseasCountry {
+  width: 132px;
+  flex-shrink: 0;
+  margin-bottom: 0;
+}
+
+.overseasCode {
+  width: 168px;
+  flex-shrink: 0;
+  margin-bottom: 0;
+}
+
+.overseasName {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+}
