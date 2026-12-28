@@ -185,10 +185,12 @@ export default function AccountsPage() {
   const hasWarehouse = usesWarehouse(selectedWbs?.wbs_type)
   const isEzadmin = normalizedWbsType === 'ezadmin'
   const isSellmateWms = normalizedWbsType === 'sellmate-wms'
-  // 출력내용(상품출력제외)은 sellmate / sellmate-wms 계정에서만 쓴다. 그 외 OMS 로 저장하면 handleSubmit 에서 0 으로 내린다.
   const isSellmate = ['sellmate', 'sellmate-wms'].includes(normalizedWbsType)
   // 해외 운송장 정보는 셀메이트(wbs_type=sellmate)에서만 표시한다.
   const isSellmateOms = normalizedWbsType === 'sellmate'
+  const isOverseas = isSellmateOms && Boolean(overseasCountryCode)
+  // 출력내용(상품출력제외)은 국내 셀메이트(sellmate / sellmate-wms) 계정에서만 쓴다. 타 OMS 또는 해외로 저장하면 handleSubmit 에서 0 으로 내린다.
+  const showPrintContentType = isSellmate && !isOverseas
   const showReqBody = printType === 'CJ' || printType === 'PO'
 
   const editingAccountId = editing?.account_id ?? null
@@ -220,6 +222,12 @@ export default function AccountsPage() {
   useEffect(() => {
     if (isSellmateWms && (editingAccountId === null || editingWbsId !== wbsId)) form.setFieldValue('account_type', 'WMS')
   }, [isSellmateWms, wbsId, editingAccountId, editingWbsId, form])
+
+  // 해외 운송장으로 전환되면 숨겨지는 출력내용(상품출력제외) 체크 상태를 즉시 0으로 내려
+  // 국가코드를 지워 국내로 되돌렸을 때 이전 체크가 남아 보이는 혼란을 방지한다.
+  useEffect(() => {
+    if (modalOpen && isOverseas) form.setFieldValue('print_content_type', 0)
+  }, [modalOpen, isOverseas, form])
 
   async function loadBasic() {
     const [p, w] = await Promise.all([api.getPartners(), api.getWBS()])
@@ -434,10 +442,10 @@ export default function AccountsPage() {
     delete values.waybill_type
     delete values.overseas
 
-    // 출력내용 칸은 sellmate 계열에서만 보여 숨겨지면 요청에서 빠지고 서버는 기존 값을 유지한다.
-    // sellmate 에서 상품출력제외를 켠 뒤 다른 OMS 로 바꾸면 1 이 남아 스캔이 실패하므로 0 으로 내린다.
+    // 출력내용 칸은 국내 sellmate 계열에서만 보여 숨겨지면 요청에서 빠지고 서버는 기존 값을 유지한다.
+    // sellmate 에서 상품출력제외를 켠 뒤 다른 OMS 또는 해외 운송장으로 바꾸면 1 이 남으므로 0 으로 내린다.
     // WBS 목록을 아직 못 받아 종류를 모를 때는 건드리지 않는다.
-    if (selectedWbs && !isSellmate) values.print_content_type = 0
+    if (selectedWbs && !showPrintContentType) values.print_content_type = 0
     // 해외 운송장 정보는 초기값과 비교해 실제 변경이 있을 때만 후속 처리한다.
     // 최종 저장 OMS 가 sellmate 이면 선택된 국가값에 따라, 타 OMS 이면 국내(삭제) 기준으로 비교한다.
     // WBS 목록을 아직 못 받아 종류를 모를 때는 기존 값을 건드리지 않는다.
@@ -873,12 +881,12 @@ export default function AccountsPage() {
             </Col>
           </Row>
           <Row gutter={16}>
-            <Col span={isSellmate ? 8 : 12}>
+            <Col span={showPrintContentType ? 8 : 12}>
               <Form.Item name="delv_type" label="배송처리 유형" rules={[{ required: true }]}>
                 <Select options={[{ value: 'P', label: '출력만' }, { value: '0', label: '즉시배송처리' }]} />
               </Form.Item>
             </Col>
-            <Col span={isSellmate ? 8 : 12}>
+            <Col span={showPrintContentType ? 8 : 12}>
               <Form.Item name="print_type" label="출력 유형">
                 <Select disabled={!isEzadmin} options={[
                   { value: '', label: '자동 (텍스트)' },
@@ -887,9 +895,9 @@ export default function AccountsPage() {
                 ]} />
               </Form.Item>
             </Col>
-            {isSellmate && (
+            {showPrintContentType && (
               <Col span={8}>
-                {/* print_content_type: 0 일반, 1 상품출력제외 — 체크박스 ↔ 0/1 변환 */}
+                {/* print_content_type: 0 일반, 1 상품출력제외(국내 운송장 출력 시 옵션) — 체크박스 ↔ 0/1 변환 */}
                 <Form.Item name="print_content_type" label="출력내용"
                   getValueProps={v => ({ checked: v === 1 })}
                   getValueFromEvent={e => (e.target.checked ? 1 : 0)}>
