@@ -5,7 +5,7 @@ import {
 import type { TableColumnsType } from 'antd'
 import { SearchOutlined, DeleteOutlined, ExclamationCircleOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import { api } from '../../lib/api'
+import { api, captureAuthScope, isCurrentAuthScope, SCOPE_CHANGED_MESSAGE } from '../../lib/api'
 import type { Partner, ApiAccount, Machine, Shipper, Shop } from '../../lib/api'
 import { getStatusText, getCsStatusText, STATUS_OPTIONS } from '../../lib/status'
 import styles from './OrderHistoryPage.module.css'
@@ -187,6 +187,9 @@ export default function OrderHistoryPage() {
   // 단건 삭제 — 확인 모달 후 영구 삭제(백엔드에서 아카이브 이관)
   function confirmDelete(row: HistoryRow) {
     if (row.dbId == null) { message.error('삭제할 수 없는 주문입니다. (ID 없음)'); return }
+    const dbId = row.dbId
+    // 확인창을 열 때의 환경·로그인 — 그사이 다른 탭에서 다른 환경으로 다시 로그인했으면 이 ID 로 삭제하지 않는다
+    const scope = captureAuthScope()
     Modal.confirm({
       title: '주문 삭제',
       icon: <ExclamationCircleOutlined />,
@@ -195,8 +198,9 @@ export default function OrderHistoryPage() {
       okButtonProps: { danger: true },
       cancelText: '취소',
       onOk: async () => {
+        if (!isCurrentAuthScope(scope)) { message.error(SCOPE_CHANGED_MESSAGE); return }
         try {
-          await api.deleteOrder(row.dbId!)
+          await api.deleteOrder(dbId)
           message.success('삭제되었습니다. (아카이브로 이동)')
           handleSearch(currentPage)
         } catch (e: unknown) {

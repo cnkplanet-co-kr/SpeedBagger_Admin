@@ -5,7 +5,7 @@ import {
 import type { TableColumnsType } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
 import { ReloadOutlined } from '@ant-design/icons'
-import { api, type UnifiedLog, type Partner, type ApiAccount, type Machine } from '../../lib/api'
+import { api, captureAuthScope, isCurrentAuthScope, SCOPE_CHANGED_MESSAGE, type AuthScope, type UnifiedLog, type Partner, type ApiAccount, type Machine } from '../../lib/api'
 import styles from './MonitoringPage.module.css'
 
 const { RangePicker } = DatePicker
@@ -112,27 +112,30 @@ export default function MonitoringPage() {
   const PERIOD_LABEL: Record<'1y' | '6m' | '3m', string> = { '1y': '1년', '6m': '6개월', '3m': '3개월' }
 
   function handleDeleteClick() {
+    // 확인창에 보여준 기간과 지금의 환경·로그인을 고정한다 — 실행 직전에 환경·로그인이 바뀌었으면 보내지 않는다
     let desc: string
+    let params: { before: string } | { period: '1y' | '6m' | '3m' }
     if (deletePeriod === 'custom') {
       if (!deleteBefore) { message.warning('삭제 기준 날짜를 선택하세요.'); return }
       desc = `${deleteBefore.format('YYYY-MM-DD')} 이전`
+      params = { before: deleteBefore.format('YYYY-MM-DD') }
     } else {
       desc = `${PERIOD_LABEL[deletePeriod]} 전 이전`
+      params = { period: deletePeriod }
     }
+    const scope = captureAuthScope()
     Modal.confirm({
       title: '정말 삭제하시겠습니까?',
       content: `${desc}의 시스템 로그와 API 호출 로그가 영구적으로 삭제됩니다. 이 작업은 되돌릴 수 없습니다.`,
       okText: '삭제', okType: 'danger', cancelText: '취소',
-      onOk: doDelete,
+      onOk: () => doDelete(params, scope),
     })
   }
 
-  async function doDelete() {
+  async function doDelete(params: { before: string } | { period: '1y' | '6m' | '3m' }, scope: AuthScope) {
+    if (!isCurrentAuthScope(scope)) { message.error(SCOPE_CHANGED_MESSAGE); return }
     setDeleting(true)
     try {
-      const params = deletePeriod === 'custom'
-        ? { before: deleteBefore!.format('YYYY-MM-DD') }
-        : { period: deletePeriod }
       const res = await api.deleteLogs(params)
       message.success(`삭제 완료 (시스템 ${res.system_deleted}건, API ${res.api_call_deleted}건)`)
       setDeleteModalOpen(false)
